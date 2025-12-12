@@ -4,6 +4,7 @@ package com.itheima;
 
 import com.google.gson.Gson;
 import com.itheima.entity.Order;
+import com.itheima.mapper.OrderMapper;
 import com.itheima.service.OrderService;
 import lombok.Generated;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,8 @@ class ShardingDemoApplicationTests {
 
 	@Autowired
 	private OrderService orderService;
+	@Autowired
+	private OrderMapper orderMapper;
 
 	private static final int TOTAL_ORDER_COUNT = 4800000;
 
@@ -29,8 +32,8 @@ class ShardingDemoApplicationTests {
 	 * 测试批量插入 480 万数据
 	 */
 	@Test
-	void testBatchInsert() {
-		orderService.batchInsertOrders(TOTAL_ORDER_COUNT);
+	void testBatchInsert() throws InterruptedException {
+		orderService.batchInsertOrders();
 		System.out.println("批量插入测试完成。请手动检查数据库数据分布，预期每个物理表约 20 万条数据。");
 	}
 
@@ -74,4 +77,25 @@ class ShardingDemoApplicationTests {
 		log.info("orderList查询结果：{},执行时间为:{}ms",gson.toJson(orderList),eTime-sTime);
 
 	}
+
+/*	@Test
+	public void testRangeQuery() {
+		// 查询 2024 年 3 月 1 日到 5 月 31 日的订单
+		LocalDateTime start = LocalDateTime.of(2024, 3, 1, 0, 0);
+		LocalDateTime end = LocalDateTime.of(2024, 5, 31, 23, 59);
+
+		// 预期 Sharding-JDBC 路由到：t_order_2024_03, t_order_2024_04, t_order_2024_05 (在 mysql-m2 和 mysql-m3)
+
+		List<Order> orders = orderMapper.selectList(
+				new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<Order>()
+						.lambda()
+						.eq(Order::getUserId, 3420588L)
+						.between(Order::getCreateTime, start, end)
+		);
+
+		System.out.printf("\n--- 范围查询测试结果 ---\n");
+		System.out.printf("查询范围: %s 到 %s\n", start, end);
+		System.out.printf("理论命中表: t_order_2024_03, t_order_2024_04, t_order_2024_05 (共6张物理表)\n");
+		System.out.printf("实际查询结果总数: %d\n", orders.size());
+	}*/
 }

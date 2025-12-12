@@ -4,15 +4,18 @@ package com.itheima.service;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.itheima.entity.Order;
 import com.itheima.mapper.OrderMapper;
-import org.apache.ibatis.annotations.Param;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service
 public class OrderService extends ServiceImpl<OrderMapper, Order> {
@@ -20,52 +23,83 @@ public class OrderService extends ServiceImpl<OrderMapper, Order> {
     @Autowired
     private OrderMapper orderMapper;
 
-    private static final String[] STATUSES = {"NEW", "PAID", "SHIPPED", "COMPLETED"};
+
+    // 用于生成全局唯一的、连续的 User ID
+    private final AtomicLong globalUserId = new AtomicLong(1000000);
 
     // 【核心】使用 MyBatis 脚本批量插入 480 万数据
     @Transactional
-    public void batchInsertOrders(int totalCount) {
-        System.out.println("--- 开始批量写入 " + totalCount + " 条订单数据 ---");
+    public void batchInsertOrders() throws InterruptedException {
+        final int TOTAL_RECORDS = 4800000;
+        final int THREAD_COUNT = 8;
+        final int BATCH_SIZE = 5000;
+        final int RECORDS_PER_THREAD = TOTAL_RECORDS / THREAD_COUNT;
 
-        List<Order> batchList = new ArrayList<>(5000);
-        LocalDateTime startTime = LocalDateTime.of(2024, 1, 1, 0, 0, 0);
-        LocalDateTime endTime = LocalDateTime.of(2025, 1, 1, 0, 0, 0);
+        ExecutorService executor = Executors.newFixedThreadPool(THREAD_COUNT);
+        long startTime = System.currentTimeMillis();
 
-        long start = System.currentTimeMillis();
+        System.out.println("--- 开始多线程批量插入 480 万订单数据 ---");
 
-        for (long i = 1; i <= totalCount; i++) {
-            Order order = new Order();
+        for (int t = 0; t < THREAD_COUNT; t++) {
+            executor.execute(() -> {
+                List<Order> batchList = new ArrayList<>(BATCH_SIZE);
+                for (int i = 0; i < RECORDS_PER_THREAD; i++) {
+                    Order order = createOrder(i);
+                    batchList.add(order);
 
-            // 1. user_id: 随机生成，确保均匀分布到 mysql-m2/m3 (user_id % 2)
-            // Long 类型的 user_id 随机生成
-            order.setUserId(ThreadLocalRandom.current().nextLong(1, 10000000));
-
-            // 2. create_time: 随机生成 2024 年内的时间，确保均匀分布到 12 张表
-            long seconds = ThreadLocalRandom.current().nextLong(
-                    startTime.toEpochSecond(java.time.ZoneOffset.UTC),
-                    endTime.toEpochSecond(java.time.ZoneOffset.UTC)
-            );
-            order.setCreateTime(LocalDateTime.ofEpochSecond(seconds, 0, java.time.ZoneOffset.UTC));
-
-            // 3. price & status: 随机生成
-            order.setPrice(BigDecimal.valueOf(ThreadLocalRandom.current().nextDouble(10.0, 1000.0)).setScale(2, BigDecimal.ROUND_HALF_UP));
-            order.setStatus(STATUSES[ThreadLocalRandom.current().nextInt(STATUSES.length)]);
-
-            batchList.add(order);
-
-            if (batchList.size() >= 5000 || i == totalCount) {
-                // 每 5000 条进行一次批量插入 (调用Mapper脚本)
-                orderMapper.batchInsert(batchList);
-                batchList.clear();
-
-                if (i % 100000 == 0) {
-                    System.out.println("已插入 " + i + " 条数据...");
+                    if (batchList.size() >= BATCH_SIZE) {
+                        batchInsert(batchList);
+                        batchList.clear();
+                    }
                 }
-            }
+                // 提交剩余数据
+                if (!batchList.isEmpty()) {
+                    batchInsert(batchList);
+                }
+                System.out.printf("[Thread-%d] 完成 %d 条记录插入。\n", Thread.currentThread().getId(), RECORDS_PER_THREAD);
+            });
         }
 
-        long end = System.currentTimeMillis();
-        System.out.println("--- 批量写入完成！耗时: " + (end - start) + " ms ---");
+        executor.shutdown();
+        executor.awaitTermination(2, TimeUnit.HOURS);
+
+        long endTime = System.currentTimeMillis();
+        System.out.printf("--- 插入完成！总耗时: %.2f 秒 ---\n", (endTime - startTime) / 1000.0);
+    }
+
+    /**
+     * 构建订单对象，确保数据均匀分布
+     */
+    private Order createOrder(int index) {
+        Order order = new Order();
+
+        // 1. 分库字段 (userId)：保证连续递增，实现 % 2 均匀分布
+        long userId = globalUserId.getAndIncrement();
+        order.setUserId(userId);
+
+        // 2. 分表字段 (createTime)：保证 480w 数据均匀落入 12 个月 (40w 条/月)
+        int month = (index % 12) + 1; // 1-12 月份循环
+        // 确保时间落在月份内，方便自定义分表算法识别
+        order.setCreateTime(LocalDateTime.of(2024, month, 15, 12, 0, 0));
+
+        // 其他字段
+        order.setPrice(new BigDecimal(100 + (index % 50)));
+        order.setStatus("PAID");
+
+        return order;
+    }
+
+    /**
+     * 执行批量插入
+     */
+    private void batchInsert(List<Order> list) {
+        try {
+            // 在 JDBC URL 配置 rewriteBatchedStatements=true 的前提下，
+            // ShardingSphere 和 MyBatis-Plus 会将这里的循环 insert 优化为单次 JDBC 批量提交。
+            orderMapper.batchInsert(list);
+        } catch (Exception e) {
+            System.err.printf("批量插入失败 (%d 条): %s\n", list.size(), e.getMessage());
+        }
     }
 
     public List<Order> selectOrdersByUserIdAndCreateTimeRange(
