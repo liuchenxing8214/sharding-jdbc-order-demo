@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itheima.mapper.OrderMapper">
+
+    <insert id="batchInsert" parameterType="java.util.List" useGeneratedKeys="false">
+        INSERT INTO t_order (order_id, price, user_id, status, create_time)
+        VALUES
+        <foreach collection="list" item="order" separator=",">
+            (
+            #{order.orderId},
+            #{order.price},
+            #{order.userId},
+            #{order.status},
+            #{order.createTime}
+            )
+        </foreach>
+    </insert>
+
+    <select id="selectOrdersByUserIdAndCreateTimeRange" resultType="com.itheima.entity.Order">
+        SELECT
+            order_id,
+            price,
+            user_id,
+            status,
+            create_time
+        FROM
+            t_order
+        WHERE
+           user_id = #{userId}
+            AND create_time BETWEEN #{startTime} AND #{endTime}
+            ORDER BY create_time DESC
+    </select>
+
+</mapper>
