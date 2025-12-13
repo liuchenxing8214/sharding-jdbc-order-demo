@@ -31,7 +31,7 @@ public class OrderController {
     @GetMapping("/batchInsert")
     public ResponseEntity<String> batchInsertOrders() throws InterruptedException {
         // 由于批量插入耗时较长，这里采用同步调用，实际生产环境应使用异步任务。
-        orderService.batchInsertOrders();
+        orderService.batchInsertOrders(7500000);
         return ResponseEntity.ok("480万订单数据多线程批量插入任务已完成。请查看控制台日志确认耗时和结果分布。");
     }
 

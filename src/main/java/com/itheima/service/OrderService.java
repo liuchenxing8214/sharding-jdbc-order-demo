@@ -12,10 +12,10 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 public class OrderService extends ServiceImpl<OrderMapper, Order> {
@@ -24,82 +24,90 @@ public class OrderService extends ServiceImpl<OrderMapper, Order> {
     private OrderMapper orderMapper;
 
 
-    // 用于生成全局唯一的、连续的 User ID
-    private final AtomicLong globalUserId = new AtomicLong(1000000);
 
+    // ---------------------- 配置常量 ----------------------
+    private static final int TOTAL_ORDERS = 7500000; // 总订单数：750万
+    private static final int THREAD_COUNT = 8;      // 线程数
+    private static final int BATCH_SIZE = 5000;     // 每个批次插入的记录数
+    private static final int ORDERS_PER_THREAD = TOTAL_ORDERS / THREAD_COUNT; // 每个线程需要处理的订单数
+
+    // 基础用户ID范围，确保 user_id 均匀分布在奇偶，从而均匀分库
+    private static final long MIN_USER_ID = 10000;
+    private static final long MAX_USER_ID = 20000;
     // 【核心】使用 MyBatis 脚本批量插入 480 万数据
     @Transactional
-    public void batchInsertOrders() throws InterruptedException {
-        final int TOTAL_RECORDS = 4800000;
-        final int THREAD_COUNT = 8;
-        final int BATCH_SIZE = 5000;
-        final int RECORDS_PER_THREAD = TOTAL_RECORDS / THREAD_COUNT;
+    public void batchInsertOrders(int totalCount) throws InterruptedException {
+        System.out.println("--- 开始批量写入 " + totalCount + " 条订单数据 ---");
 
-        ExecutorService executor = Executors.newFixedThreadPool(THREAD_COUNT);
-        long startTime = System.currentTimeMillis();
+        long start = System.currentTimeMillis();
+        System.out.println("--- 开始多线程批量插入 750 万数据 ---");
 
-        System.out.println("--- 开始多线程批量插入 480 万订单数据 ---");
+        ExecutorService executorService = Executors.newFixedThreadPool(THREAD_COUNT);
+        CountDownLatch latch = new CountDownLatch(THREAD_COUNT);
 
-        for (int t = 0; t < THREAD_COUNT; t++) {
-            executor.execute(() -> {
-                List<Order> batchList = new ArrayList<>(BATCH_SIZE);
-                for (int i = 0; i < RECORDS_PER_THREAD; i++) {
-                    Order order = createOrder(i);
-                    batchList.add(order);
-
-                    if (batchList.size() >= BATCH_SIZE) {
-                        batchInsert(batchList);
-                        batchList.clear();
-                    }
+        for (int i = 0; i < THREAD_COUNT; i++) {
+            int threadIndex = i;
+            executorService.execute(() -> {
+                try {
+                    // 每个线程处理指定数量的订单
+                    insertDataForThread(threadIndex, ORDERS_PER_THREAD);
+                } catch (Exception e) {
+                    e.printStackTrace();
+                } finally {
+                    latch.countDown();
                 }
-                // 提交剩余数据
-                if (!batchList.isEmpty()) {
-                    batchInsert(batchList);
-                }
-                System.out.printf("[Thread-%d] 完成 %d 条记录插入。\n", Thread.currentThread().getId(), RECORDS_PER_THREAD);
             });
         }
 
-        executor.shutdown();
-        executor.awaitTermination(2, TimeUnit.HOURS);
+        latch.await(); // 等待所有线程完成
+        executorService.shutdown();
 
-        long endTime = System.currentTimeMillis();
-        System.out.printf("--- 插入完成！总耗时: %.2f 秒 ---\n", (endTime - startTime) / 1000.0);
+        long end = System.currentTimeMillis();
+        System.out.printf("--- 750 万订单数据插入完成！耗时: %.2f 秒 ---\n", (end - start) / 1000.0);
+
+
     }
 
     /**
-     * 构建订单对象，确保数据均匀分布
+     * 单个线程的插入逻辑
      */
-    private Order createOrder(int index) {
-        Order order = new Order();
+    private void insertDataForThread(int threadIndex, int totalCount) {
+        List<Order> batchList = new ArrayList<>(BATCH_SIZE);
 
-        // 1. 分库字段 (userId)：保证连续递增，实现 % 2 均匀分布
-        long userId = globalUserId.getAndIncrement();
-        order.setUserId(userId);
+        // 均匀分配数据到 12 个月份
+        LocalDateTime startTime = LocalDateTime.of(2024, 1, 1, 0, 0, 0);
 
-        // 2. 分表字段 (createTime)：保证 480w 数据均匀落入 12 个月 (40w 条/月)
-        int month = (index % 12) + 1; // 1-12 月份循环
-        // 确保时间落在月份内，方便自定义分表算法识别
-        order.setCreateTime(LocalDateTime.of(2024, month, 15, 12, 0, 0));
+        for (int i = 0; i < totalCount; i++) {
+            long currentOrderIndex = (long) threadIndex * totalCount + i;
 
-        // 其他字段
-        order.setPrice(new BigDecimal(100 + (index % 50)));
-        order.setStatus("PAID");
+            // 确保 user_id 均匀分布在奇偶，以实现分库均匀
+            long userId = MIN_USER_ID + (currentOrderIndex % (MAX_USER_ID - MIN_USER_ID + 1));
 
-        return order;
-    }
+            // 确保 create_time 均匀分布在 12 个月
+            int monthOffset = i % 12; // 0 到 11
+            LocalDateTime createTime = startTime.plusMonths(monthOffset).plusDays(i % 28);
 
-    /**
-     * 执行批量插入
-     */
-    private void batchInsert(List<Order> list) {
-        try {
-            // 在 JDBC URL 配置 rewriteBatchedStatements=true 的前提下，
-            // ShardingSphere 和 MyBatis-Plus 会将这里的循环 insert 优化为单次 JDBC 批量提交。
-            orderMapper.batchInsert(list);
-        } catch (Exception e) {
-            System.err.printf("批量插入失败 (%d 条): %s\n", list.size(), e.getMessage());
+            Order order = new Order();
+            // order.setOrderId(null); // 交给 ShardingSphere 雪花算法生成
+            order.setUserId(userId);
+            order.setPrice(new BigDecimal(100 + i % 1000));
+            order.setStatus("SUCCESS");
+            order.setCreateTime(createTime);
+
+            batchList.add(order);
+
+            if (batchList.size() >= BATCH_SIZE) {
+                // Mybatis Plus 批量插入
+                orderMapper.batchInsert(batchList);
+                batchList.clear();
+            }
         }
+
+        // 插入剩余的不足一个批次的数据
+        if (!batchList.isEmpty()) {
+            orderMapper.batchInsert(batchList);
+        }
+        System.out.printf("线程 %d 完成插入 %d 条数据。\n", threadIndex, totalCount);
     }
 
     public List<Order> selectOrdersByUserIdAndCreateTimeRange(

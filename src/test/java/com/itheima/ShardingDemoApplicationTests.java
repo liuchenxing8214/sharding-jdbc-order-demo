@@ -26,14 +26,14 @@ class ShardingDemoApplicationTests {
 	@Autowired
 	private OrderMapper orderMapper;
 
-	private static final int TOTAL_ORDER_COUNT = 4800000;
+	private static final int TOTAL_ORDER_COUNT = 7500000;
 
 	/**
-	 * 测试批量插入 480 万数据
+	 * 测试批量插入 750 万数据
 	 */
 	@Test
 	void testBatchInsert() throws InterruptedException {
-		orderService.batchInsertOrders();
+		orderService.batchInsertOrders(TOTAL_ORDER_COUNT);
 		System.out.println("批量插入测试完成。请手动检查数据库数据分布，预期每个物理表约 20 万条数据。");
 	}
 
