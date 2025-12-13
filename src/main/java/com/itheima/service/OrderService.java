@@ -2,8 +2,11 @@ package com.itheima.service;
 
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.itheima.dto.CursorPageResult;
+import com.itheima.dto.HistoryPageRequest;
 import com.itheima.entity.Order;
 import com.itheima.mapper.OrderMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,14 +18,13 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadLocalRandom;
 
 @Service
+@Slf4j
 public class OrderService extends ServiceImpl<OrderMapper, Order> {
 
     @Autowired
     private OrderMapper orderMapper;
-
 
 
     // ---------------------- 配置常量 ----------------------
@@ -34,6 +36,7 @@ public class OrderService extends ServiceImpl<OrderMapper, Order> {
     // 基础用户ID范围，确保 user_id 均匀分布在奇偶，从而均匀分库
     private static final long MIN_USER_ID = 10000;
     private static final long MAX_USER_ID = 20000;
+
     // 【核心】使用 MyBatis 脚本批量插入 480 万数据
     @Transactional
     public void batchInsertOrders(int totalCount) throws InterruptedException {
@@ -113,7 +116,116 @@ public class OrderService extends ServiceImpl<OrderMapper, Order> {
     public List<Order> selectOrdersByUserIdAndCreateTimeRange(
             Long userId,
             LocalDateTime startTime,
-            LocalDateTime endTime){
+            LocalDateTime endTime) {
         return orderMapper.selectOrdersByUserIdAndCreateTimeRange(userId, startTime, endTime);
     }
+
+
+    /**
+     * 历史数据处理：基于双重排序的游标分页查询 (全库路由)
+     */
+    public CursorPageResult getHistoryOrderPageByCursor(HistoryPageRequest request) {
+        int pageSize = request.getPageSize() + 1; // 多查一条，用于判断是否有下一页
+
+        List<Order> records = baseMapper.selectHistoryCursorPage(
+                request.getUserId(),
+                request.getStartTime(),
+                request.getEndTime(),
+                request.getLastCreateTime(),
+                request.getLastOrderId(),
+                pageSize
+        );
+
+        CursorPageResult result = new CursorPageResult();
+        result.setPageSize(request.getPageSize());
+        result.setList(records);
+
+        // 检查是否有下一页
+        if (records.size() > request.getPageSize()) {
+            result.setHasNext(true);
+            // 移除多查的那一条
+            Order nextCursorOrder = records.remove(records.size() - 1);
+
+            // 设置下一页的游标值
+            result.setNextCreateTime(nextCursorOrder.getCreateTime());
+            result.setNextOrderId(nextCursorOrder.getOrderId());
+        } else {
+            result.setHasNext(false);
+            result.setNextCreateTime(null);
+            result.setNextOrderId(null);
+        }
+
+        return result;
+    }
+
+    // 定义归档的每次处理的最大批次大小
+    private static final int ARCHIVE_PAGE_SIZE = 1000;
+
+    /**
+     * 历史数据归档核心方法 (CreateTime: [startTime, endTime) )
+     *
+     * @param startTime 归档起始时间 (左闭)
+     * @param endTime   归档结束时间 (右开)
+     */
+    // 假设 OrderArchiveService 拥有该方法
+    public long archiveHistoryOrders(LocalDateTime startTime, LocalDateTime endTime) {
+        long totalArchivedCount = 0; // 修正点 1: 初始化计数器
+
+        // 初始化游标
+        LocalDateTime lastCreateTime = null;
+        Long lastOrderId = null;
+        boolean hasMore = true;
+
+        log.info("--- 开始历史数据归档：范围 [{}, {}) ---", startTime, endTime);
+
+        while (hasMore) {
+            // 1. 查询 (使用游标分页)
+            // 保持调用不变
+            List<Order> orders = baseMapper.selectHistoryCursorPage(
+                    null,
+                    startTime,
+                    endTime,
+                    lastCreateTime,
+                    lastOrderId,
+                    ARCHIVE_PAGE_SIZE
+            );
+
+            if (orders.isEmpty()) {
+                hasMore = false;
+                // 修正点 2: 如果返回空集，说明归档结束，跳出循环。
+                break;
+            }
+
+            // 2. 批量插入到历史表 (t_order_history)
+            try {
+                // 最好调用一个独立事务的方法
+                baseMapper.batchInsertHistory(orders);
+
+                // 3. 更新总计数器
+                totalArchivedCount += orders.size();
+
+            } catch (Exception e) {
+                log.error("归档插入历史表失败，批次大小: {}，请检查事务和数据一致性. Error: {}",
+                        orders.size(), e.getMessage(), e);
+                throw new RuntimeException("历史数据归档中断", e);
+            }
+
+            // 4. 更新游标
+            // 游标必须是当前批次中的最后一条记录 (时间最老，ID最小)
+            Order lastOrder = orders.get(orders.size() - 1);
+            lastCreateTime = lastOrder.getCreateTime();
+            lastOrderId = lastOrder.getOrderId();
+
+            log.info("已归档 {} 条，当前游标时间: {}，ID: {}", totalArchivedCount, lastCreateTime, lastOrderId);
+
+            // 修正点 3: 如果查询结果集小于页面大小，说明这是最后一部分数据，下一轮循环会因为返回空集而终止
+            if (orders.size() < ARCHIVE_PAGE_SIZE) {
+                hasMore = false;
+            }
+        }
+
+        log.info("--- 历史数据归档完成！总计归档 {} 条记录 ---", totalArchivedCount);
+        return totalArchivedCount;
+    }
 }
+

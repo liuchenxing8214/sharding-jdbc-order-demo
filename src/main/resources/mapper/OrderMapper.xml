@@ -32,4 +32,46 @@
             ORDER BY create_time DESC
     </select>
 
+
+    <select id="selectHistoryCursorPage" resultType="com.itheima.entity.Order">
+        SELECT
+           order_id,
+           price,
+           user_id,
+           status,
+           create_time
+        FROM
+            t_order
+        WHERE
+        <!-- 分库键，强烈建议传入以缩小路由范围 -->
+        <if test="userId != null">
+            user_id = #{userId}
+            AND
+        </if>
+             create_time <![CDATA[ >= ]]> #{startTime}
+            AND create_time <![CDATA[ < ]]> #{endTime}
+        <if test="lastCreateTime != null and lastOrderId != null">
+            AND (
+            create_time <![CDATA[ < ]]> #{lastCreateTime}
+            OR
+            (create_time = #{lastCreateTime}
+             AND order_id <![CDATA[ < ]]> #{lastOrderId}))
+        </if>
+        ORDER BY create_time DESC, order_id DESC
+        LIMIT #{limit}
+    </select>
+
+
+    <insert id="batchInsertHistory" parameterType="java.util.List">
+        INSERT INTO t_order_history (order_id, price, user_id, status, create_time) VALUES
+        <foreach collection="orders" item="item" separator=",">
+            (
+            #{item.orderId},
+            #{item.price},
+            #{item.userId},
+            #{item.status},
+            #{item.createTime}
+            )
+        </foreach>
+    </insert>
 </mapper>

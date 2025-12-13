@@ -30,4 +30,28 @@ public interface OrderMapper extends BaseMapper<Order> {
             @Param("startTime") LocalDateTime startTime,
             @Param("endTime") LocalDateTime endTime
     );
+
+    /**
+     * 历史数据游标分页查询：只有日期范围，无 user_id
+     * @param startTime 历史数据处理的起始时间 (用于 ShardingSphere 分表路由)
+     * @param endTime 历史数据处理的结束时间 (用于 ShardingSphere 分表路由)
+     * @param lastCreateTime 上次查询的最小 createTime (游标)
+     * @param lastOrderId 上次查询的最小 orderId (游标)
+     * @param limit 每页数量
+     * @return
+     */
+    List<Order> selectHistoryCursorPage(
+            @Param("userId") Long userId,
+            @Param("startTime") LocalDateTime startTime,
+            @Param("endTime") LocalDateTime endTime,
+            @Param("lastCreateTime") LocalDateTime lastCreateTime,
+            @Param("lastOrderId") Long lastOrderId,
+            @Param("limit") Integer limit
+    );
+
+    /**
+     * 批量插入数据到历史表 (t_order_history)
+     * 注意：目标表 t_order_history 在 ShardingSphere 中无需配置分片规则。
+     */
+    void batchInsertHistory(@Param("orders") List<Order> orders);
 }
